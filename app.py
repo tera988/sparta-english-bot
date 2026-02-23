@@ -137,8 +137,13 @@ def add_user(user_id):
         logger.info(f"New user added: {user_id}")
 
 def get_all_users():
+    # 環境変数のLINE_USER_IDを優先、なければファイルから取得
+    env_user_id = os.environ.get("LINE_USER_ID", "")
     data = load_user_data()
-    return data.get("users", [])
+    users = list(data.get("users", []))
+    if env_user_id and env_user_id not in users:
+        users.append(env_user_id)
+    return users
 
 # ========== 学習計画ロジック ==========
 
