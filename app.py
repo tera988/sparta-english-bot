@@ -1,6 +1,7 @@
 import os
 import json
 import logging
+import threading
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, abort
 from linebot.v3 import WebhookHandler
@@ -253,13 +254,28 @@ def analyze_progress_and_respond(user_message: str) -> str:
 
     # デフォルト：詳細を聞く
     return """報告ありがとうございます。
-    
+
 もう少し詳しく教えてください。
 今日完了した項目と、未完了の項目を教えていただけますか？
 
 例：「①②③完了、④未完了（30分しかできなかった）」
 
 未完了がある場合は、今夜中に終わらせましょう！"""
+
+def send_push_message(user_id: str, text: str):
+    """push_messageでユーザーにメッセージを送る（非同期用）"""
+    try:
+        with ApiClient(configuration) as api_client:
+            line_bot_api = MessagingApi(api_client)
+            line_bot_api.push_message_with_http_info(
+                PushMessageRequest(
+                    to=user_id,
+                    messages=[TextMessage(text=text)],
+                )
+            )
+        logger.info(f"Push message sent to {user_id}")
+    except Exception as e:
+        logger.error(f"Failed to push message to {user_id}: {e}")
 
 # ========== Webhook エンドポイント ==========
 
@@ -348,14 +364,24 @@ def handle_message(event):
         # 進捗報告として解析
         reply = analyze_progress_and_respond(user_message)
 
-    with ApiClient(configuration) as api_client:
-        line_bot_api = MessagingApi(api_client)
-        line_bot_api.reply_message_with_http_info(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=[TextMessage(text=reply)],
+    # まずreply_messageで即時返信（LINEのタイムアウト対策）
+    try:
+        with ApiClient(configuration) as api_client:
+            line_bot_api = MessagingApi(api_client)
+            line_bot_api.reply_message_with_http_info(
+                ReplyMessageRequest(
+                    reply_token=event.reply_token,
+                    messages=[TextMessage(text=reply)],
+                )
             )
-        )
+    except Exception as e:
+        logger.error(f"reply_message failed: {e}")
+        # reply_messageが失敗した場合（タイムアウト等）はpush_messageで送る
+        threading.Thread(
+            target=send_push_message,
+            args=(user_id, reply),
+            daemon=True
+        ).start()
 
 # ========== プッシュ通知エンドポイント（スケジューラー用） ==========
 
